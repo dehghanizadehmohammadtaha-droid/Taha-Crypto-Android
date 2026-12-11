@@ -1,3 +1,4 @@
+
 package com.taha.crypto
 
 import android.app.Activity
@@ -6,7 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.*
-import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.NumberFormat
@@ -14,15 +15,23 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
+
     private val bg = Color.rgb(9, 14, 25)
     private val panel = Color.rgb(19, 28, 44)
     private val gold = Color.rgb(226, 190, 105)
     private val white = Color.rgb(242, 245, 250)
     private val muted = Color.rgb(153, 166, 186)
 
+    private val api = "http://127.0.0.1:8787"
+    private val coins = listOf(
+        "BTC", "ETH", "BNB", "SOL", "XRP",
+        "ADA", "DOGE", "TRX", "TON", "LINK"
+    )
+
     private lateinit var content: LinearLayout
     private lateinit var status: TextView
     private lateinit var refresh: Button
+
     private val fmt = NumberFormat.getNumberInstance(Locale.US)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,7 +58,7 @@ class MainActivity : Activity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "MARKET WATCH  •  اطلاعات بازار"
+            text = "PERSONAL CRYPTO DASHBOARD"
             textSize = 11f
             setTextColor(muted)
             setPadding(0, 5, 0, 18)
@@ -63,14 +72,14 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply {
-            text = "در حال آماده‌سازی..."
+            text = "در حال اتصال به سرور..."
             textSize = 14f
             setTextColor(white)
         }
         card.addView(status)
 
         refresh = Button(this).apply {
-            text = "به‌روزرسانی قیمت‌ها"
+            text = "به‌روزرسانی بازار"
             setTextColor(bg)
             setBackgroundColor(gold)
             setOnClickListener { loadMarket() }
@@ -95,7 +104,7 @@ class MainActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val footer = TextView(this).apply {
-            text = "داده‌ها از Binance دریافت می‌شوند • بدون اتصال معاملاتی"
+            text = "متصل به موتور TAHA CRYPTO در Termux"
             textSize = 10f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -116,64 +125,83 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestJson(path: String): JSONObject {
+        val connection =
+            URL("$api$path").openConnection() as HttpURLConnection
+
+        try {
+            connection.connectTimeout = 10000
+            connection.readTimeout = 15000
+            connection.requestMethod = "GET"
+
+            val code = connection.responseCode
+            val stream = if (code in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            val response = stream.bufferedReader().use { it.readText() }
+
+            if (code !in 200..299) {
+                throw Exception("HTTP $code: $response")
+            }
+
+            return JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private fun loadMarket() {
         refresh.isEnabled = false
-        status.text = "در حال دریافت داده‌های بازار..."
+        status.text = "در حال اتصال به موتور ربات..."
         content.removeAllViews()
 
         thread {
             try {
-                val connection =
-                    URL("https://api.binance.com/api/v3/ticker/24hr")
-                        .openConnection() as HttpURLConnection
+                requestJson("/api/health")
 
-                connection.connectTimeout = 12000
-                connection.readTimeout = 12000
-                connection.requestMethod = "GET"
+                val results = mutableListOf<Triple<String, Double, Double>>()
+                var failed = 0
 
-                val raw = connection.inputStream
-                    .bufferedReader()
-                    .use { it.readText() }
+                for (symbol in coins) {
+                    try {
+                        val response =
+                            requestJson("/api/price?symbol=$symbol")
 
-                connection.disconnect()
+                        val data = response.optJSONObject("price")
+                            ?: throw Exception("Invalid price response")
 
-                val arr = JSONArray(raw)
+                        val price = data.optDouble("price", Double.NaN)
+                        val change = data.optDouble("change", 0.0)
 
-                val wanted = listOf(
-                    "BTCUSDT", "ETHUSDT", "BNBUSDT",
-                    "SOLUSDT", "XRPUSDT", "ADAUSDT",
-                    "DOGEUSDT", "TRXUSDT", "TONUSDT",
-                    "LINKUSDT"
-                )
-
-                val map = HashMap<String, org.json.JSONObject>()
-
-                for (i in 0 until arr.length()) {
-                    val item = arr.getJSONObject(i)
-                    val symbol = item.optString("symbol")
-                    if (wanted.contains(symbol)) {
-                        map[symbol] = item
+                        if (!price.isNaN() && price > 0) {
+                            results.add(Triple(symbol, price, change))
+                        } else {
+                            failed++
+                        }
+                    } catch (_: Exception) {
+                        failed++
                     }
                 }
 
                 runOnUiThread {
-                    status.text = "دریافت موفق • ${map.size} نماد"
+                    content.removeAllViews()
 
-                    wanted.forEach { symbol ->
-                        val item = map[symbol] ?: return@forEach
-
-                        val price = item.optDouble("lastPrice")
-                        val change = item.optDouble("priceChangePercent")
-
-                        addCoin(
-                            symbol.removeSuffix("USDT"),
-                            price,
-                            change
-                        )
+                    results.forEach { item ->
+                        addCoin(item.first, item.second, item.third)
                     }
 
-                    if (map.isEmpty()) {
-                        status.text = "داده‌ای دریافت نشد؛ اتصال را بررسی کن."
+                    status.text = if (results.isNotEmpty()) {
+                        "اتصال برقرار • ${results.size} نماد دریافت شد" +
+                            if (failed > 0) " • $failed خطا" else ""
+                    } else {
+                        "سرور روشن است، اما قیمت دریافت نشد."
+                    }
+
+                    if (results.isEmpty()) {
+                        showMessage("داده‌ای دریافت نشد. API و اتصال Termux را بررسی کن.")
                     }
 
                     refresh.isEnabled = true
@@ -181,12 +209,24 @@ class MainActivity : Activity() {
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    status.text =
-                        "خطا در دریافت داده‌ها: ${e.message ?: "اتصال ناموفق"}"
+                    status.text = "اتصال به سرور ناموفق بود."
+                    showMessage(
+                        "مطمئن شو سرور Termux روشن است.\n\n${e.message ?: "خطای ناشناخته"}"
+                    )
                     refresh.isEnabled = true
                 }
             }
         }
+    }
+
+    private fun showMessage(message: String) {
+        val text = TextView(this).apply {
+            this.text = message
+            textSize = 13f
+            setTextColor(muted)
+            setPadding(12, 18, 12, 18)
+        }
+        content.addView(text)
     }
 
     private fun addCoin(
@@ -221,10 +261,7 @@ class MainActivity : Activity() {
         left.addView(name)
         left.addView(pair)
 
-        row.addView(
-            left,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
+        row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
 
         val right = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -242,10 +279,8 @@ class MainActivity : Activity() {
             text = String.format(Locale.US, "%+.2f%%", change)
             textSize = 12f
             setTextColor(
-                if (change >= 0)
-                    Color.rgb(69, 200, 145)
-                else
-                    Color.rgb(245, 105, 105)
+                if (change >= 0) Color.rgb(69, 200, 145)
+                else Color.rgb(245, 105, 105)
             )
         }
 
